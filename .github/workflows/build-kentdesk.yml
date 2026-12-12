@@ -1,0 +1,347 @@
+name: Build KentDesk Windows x64
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_name:
+        description: "專屬品牌名稱（預設 KentDesk）"
+        required: true
+        default: "KentDesk"
+        type: string
+      release_tag:
+        description: "發行版本標籤（例如 v1.5.5-kentdesk）"
+        required: true
+        default: "v1.5.5-kentdesk"
+        type: string
+      custom_server:
+        description: "選填：私人總機網址或門牌（留白則預設免費無限時開源公用總機）"
+        required: false
+        default: ""
+        type: string
+      custom_key:
+        description: "選填：私人總機公開加密鑰匙（留白則使用預設）"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  UPSTREAM_REPO: "rustdesk/rustdesk"
+  UPSTREAM_REF: "1.5.5"
+  VERSION: "1.5.5"
+  APP_NAME: ${{ inputs.app_name || 'KentDesk' }}
+  RELEASE_TAG: ${{ inputs.release_tag || 'v1.5.5-kentdesk' }}
+  CUSTOM_SERVER: ${{ inputs.custom_server || '' }}
+  CUSTOM_KEY: ${{ inputs.custom_key || '' }}
+  RUST_VERSION: "1.75"
+  CARGO_EXPAND_VERSION: "1.0.95"
+  FLUTTER_RUST_BRIDGE_VERSION: "1.80.1"
+  LLVM_VERSION: "15.0.6"
+  FLUTTER_VERSION: "3.24.5"
+  VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
+
+jobs:
+  generate-bridge:
+    name: 1. 產生核心橋接程式碼
+    runs-on: ubuntu-22.04
+    steps:
+      - name: 檢出上游開源原始碼 (1.5.5)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.UPSTREAM_REPO }}
+          ref: ${{ env.UPSTREAM_REF }}
+          submodules: recursive
+          persist-credentials: false
+
+      - name: 安裝 Linux 橋接編譯相依套件
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y \
+            ca-certificates clang cmake curl gcc git g++ \
+            libclang-dev libgtk-3-dev llvm-dev nasm ninja-build pkg-config wget
+
+      - name: 安裝 Rust 工具鏈
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-unknown-linux-gnu
+          components: "rustfmt"
+
+      - name: 安裝 Flutter 3.22.3（橋接專用版）
+        uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+          flutter-version: "3.22.3"
+          cache: true
+
+      - name: 安裝橋接生成器並套用相容補丁
+        shell: bash
+        run: |
+          cargo install cargo-expand --version ${{ env.CARGO_EXPAND_VERSION }} --locked
+          cargo install flutter_rust_bridge_codegen --version ${{ env.FLUTTER_RUST_BRIDGE_VERSION }} --features "uuid" --locked
+          sed -i -e 's/extended_text: 14.0.0/extended_text: 13.0.0/g' flutter/pubspec.yaml
+          git apply .github/patches/flutter_3.22_bridge_pubspec.lock.diff
+          pushd flutter && flutter pub get --enforce-lockfile && popd
+
+      - name: 產生 Rust-Flutter 橋接檔案
+        run: |
+          ~/.cargo/bin/flutter_rust_bridge_codegen \
+            --rust-input ./src/flutter_ffi.rs \
+            --dart-output ./flutter/lib/generated_bridge.dart \
+            --c-output ./flutter/macos/Runner/bridge_generated.h
+          cp ./flutter/macos/Runner/bridge_generated.h ./flutter/ios/Runner/bridge_generated.h
+
+      - name: 上傳橋接產物
+        uses: actions/upload-artifact@v4
+        with:
+          name: bridge-artifact
+          path: |
+            ./src/bridge_generated.rs
+            ./src/bridge_generated.io.rs
+            ./flutter/lib/generated_bridge.dart
+            ./flutter/lib/generated_bridge.freezed.dart
+            ./flutter/macos/Runner/bridge_generated.h
+            ./flutter/ios/Runner/bridge_generated.h
+
+  build-topmost:
+    name: 2. 編譯置頂視窗輔助元件 (x64)
+    runs-on: windows-2022
+    steps:
+      - name: 載入 MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: 檢出置頂輔助元件原始碼
+        run: |
+          git clone https://github.com/rustdesk-org/RustDeskTempTopMostWindow RustDeskTempTopMostWindow
+          cd RustDeskTempTopMostWindow
+          git checkout ecd8d6a139eee76845ea66423fb739af450fda90
+
+      - name: 編譯 WindowInjection.dll (x64)
+        run: |
+          cd RustDeskTempTopMostWindow
+          msbuild WindowInjection/WindowInjection.vcxproj -p:Configuration=Release -p:Platform=x64 /p:TargetVersion=Windows10
+
+      - name: 上傳置頂元件產物
+        uses: actions/upload-artifact@v4
+        with:
+          name: topmostwindow-artifacts-x64
+          path: ./RustDeskTempTopMostWindow/WindowInjection/x64/Release/WindowInjection.dll
+
+  build-kentdesk-win64:
+    name: 3. 編譯 KentDesk 視窗 64 位元專屬執行檔與安裝包
+    needs: [generate-bridge, build-topmost]
+    runs-on: windows-2022
+    steps:
+      - name: 匯出雲端快取變數（加速後續編譯）
+        uses: actions/github-script@v6
+        with:
+          script: |
+            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
+
+      - name: 檢出上游開源原始碼 (1.5.5)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.UPSTREAM_REPO }}
+          ref: ${{ env.UPSTREAM_REF }}
+          submodules: recursive
+          persist-credentials: false
+
+      - name: 檢出 KentDesk 專屬品牌資源與補丁
+        uses: actions/checkout@v4
+        with:
+          path: kentdesk-brand
+
+      - name: 設定 Python 環境
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 套用 KentDesk 專屬名稱、圖示與總機品牌補丁
+        shell: pwsh
+        run: |
+          python .\kentdesk-brand\branding\apply_kentdesk_branding.py `
+            --src . `
+            --brand-dir .\kentdesk-brand\branding `
+            --app-name "$env:APP_NAME" `
+            --custom-server "$env:CUSTOM_SERVER" `
+            --custom-key "$env:CUSTOM_KEY"
+
+      - name: 還原核心橋接檔案
+        uses: actions/download-artifact@v4
+        with:
+          name: bridge-artifact
+          path: ./
+
+      - name: 安裝 LLVM 與 Clang
+        uses: KyleMayes/install-llvm-action@v2
+        with:
+          version: ${{ env.LLVM_VERSION }}
+
+      - name: 安裝 Flutter 3.24.5 (x64)
+        id: flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          architecture: x64
+          cache: true
+
+      - name: 套用遠端專用客製化 Flutter 引擎
+        shell: pwsh
+        run: |
+          flutter doctor -v
+          flutter precache --windows
+          Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+          if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') {
+            throw 'windows-x64-release.zip SHA-256 驗證不符'
+          }
+          Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release -Force
+          $flutterRoot = "${{ steps.flutter.outputs['CACHE-PATH'] }}"
+          if (-not $flutterRoot -or -not (Test-Path $flutterRoot)) {
+            $flutterRoot = Split-Path -Parent (Split-Path -Parent (Get-Command flutter).Source)
+          }
+          Write-Host "Flutter 根目錄：$flutterRoot"
+          $targetEngineDir = Join-Path $flutterRoot "bin\cache\artifacts\engine\windows-x64-release"
+          Move-Item -Force -Path windows-x64-release\* -Destination $targetEngineDir
+
+      - name: 套用 Flutter 3.24.4 下拉選單補丁
+        shell: bash
+        run: |
+          FLUTTER_DIR=$(dirname $(dirname $(which flutter)))
+          cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff "$FLUTTER_DIR/"
+          cd "$FLUTTER_DIR"
+          git apply flutter_3.24.4_dropdown_menu_enableFilter.diff || true
+
+      - name: 下載 Flutter 相依套件
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+
+      - name: 安裝 Rust 1.75 (x86_64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-pc-windows-msvc
+          components: "rustfmt"
+
+      - name: 設定 vcpkg 套件環境
+        uses: lukka/run-vcpkg@v11
+        with:
+          vcpkgDirectory: C:\vcpkg
+          vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+
+      - name: 安裝影音壓縮與底層 C++ 相依函式庫
+        shell: bash
+        env:
+          VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
+          VCPKG_DEFAULT_HOST_TRIPLET: "x64-windows-static"
+        run: |
+          if ! $VCPKG_ROOT/vcpkg install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"; then
+            find "${VCPKG_ROOT}/" -name "*.log" | head -n 5 | while read -r f; do
+              echo "=== $f ==="
+              tail -n 60 "$f"
+            done
+            exit 1
+          fi
+
+      - name: 編譯 KentDesk 核心與視窗主程式
+        shell: pwsh
+        run: |
+          python .\build.py --portable --flutter --skip-portable-pack --hwcodec --vram
+          Move-Item -Path .\flutter\build\windows\x64\runner\Release -Destination .\rustdesk
+          if (-not (Test-Path ".\rustdesk\$($env:APP_NAME).exe")) {
+            throw "找不到編譯出的 $($env:APP_NAME).exe！"
+          }
+
+          # 虛擬顯示器驅動（無螢幕遠端支援）
+          Invoke-WebRequest -Uri https://github.com/rustdesk-org/rdev/releases/download/usbmmidd_v2/usbmmidd_v2.zip -OutFile usbmmidd_v2.zip
+          if ((Get-FileHash usbmmidd_v2.zip -Algorithm SHA256).Hash -ne '629b51e9944762bae73948171c65d09a79595cf4c771a82ebc003fbba5b24f51') {
+            throw 'usbmmidd_v2.zip SHA-256 驗證不符'
+          }
+          Expand-Archive usbmmidd_v2.zip -DestinationPath . -Force
+          Remove-Item -Path usbmmidd_v2\Win32 -Recurse -Force
+          Remove-Item -Path "usbmmidd_v2\deviceinstaller64.exe", "usbmmidd_v2\deviceinstaller.exe", "usbmmidd_v2\usbmmidd.bat" -Force
+          Move-Item -Force .\usbmmidd_v2 .\rustdesk
+
+          # 遠端印表機驅動（選用，失敗不中斷主編譯）
+          try {
+            Invoke-WebRequest -Uri https://github.com/rustdesk/hbb_common/releases/download/driver/rustdesk_printer_driver_v4-1.4.zip -OutFile rustdesk_printer_driver_v4-1.4.zip
+            Invoke-WebRequest -Uri https://github.com/rustdesk/hbb_common/releases/download/driver/printer_driver_adapter.zip -OutFile printer_driver_adapter.zip
+            $c1 = (Get-FileHash rustdesk_printer_driver_v4-1.4.zip -Algorithm SHA256).Hash
+            $c2 = (Get-FileHash printer_driver_adapter.zip -Algorithm SHA256).Hash
+            if ($c1 -eq 'c4cf4d3b48c4d9079b243edc43bb1db03b076282bc259c9f49883e9db20fa8b5' -and $c2 -eq 'e90e5d52c8807b4c6293c78a52479338715e0bf396b1b34802777b8c452e6781') {
+              Expand-Archive rustdesk_printer_driver_v4-1.4.zip -DestinationPath . -Force
+              New-Item -ItemType Directory -Force -Path .\rustdesk\drivers | Out-Null
+              Move-Item -Force .\rustdesk_printer_driver_v4-1.4 .\rustdesk\drivers\RustDeskPrinterDriver
+              Expand-Archive printer_driver_adapter.zip -DestinationPath . -Force
+              Move-Item -Force .\printer_driver_adapter.dll .\rustdesk
+            }
+          } catch {
+            Write-Host "略過印表機驅動附加項目"
+          }
+
+      - name: 複製含 KentDesk 圖示與屬性之 Runner.res
+        shell: bash
+        run: |
+          runner_res=$(find . -name "Runner.res" | head -n 1)
+          if [ -n "$runner_res" ]; then
+            echo "找到 Runner.res: $runner_res"
+            cp "$runner_res" ./libs/portable/Runner.res
+          fi
+
+      - name: 合併置頂視窗輔助元件
+        uses: actions/download-artifact@v4
+        with:
+          name: topmostwindow-artifacts-x64
+          path: ./rustdesk
+
+      - name: 封裝單一免安裝／一鍵安裝執行檔 (KentDesk.exe)
+        shell: bash
+        run: |
+          sed -i '/dpiAware/d' res/manifest.xml
+          pushd ./libs/portable
+          pip install -r requirements.txt
+          python ./generate.py -f ../../rustdesk/ -o . -e "../../rustdesk/${APP_NAME}.exe"
+          popd
+          mkdir -p ./SignOutput
+          mv ./target/release/rustdesk-portable-packer.exe "./SignOutput/${APP_NAME}-${VERSION}-x86_64.exe"
+
+      - name: 載入 MSBuild（建置微軟原生 MSI 安裝包）
+        uses: microsoft/setup-msbuild@v2
+        with:
+          msbuild-architecture: x86
+
+      - name: 建置微軟標準系統安裝封包 (KentDesk.msi)
+        shell: pwsh
+        run: |
+          pushd ./res/msi
+          python preprocess.py --arp -d ../../rustdesk --app-name "$env:APP_NAME" -m "KentWare"
+          nuget restore msi.sln
+          msbuild msi.sln -p:Configuration=Release -p:Platform=x64 /p:TargetVersion=Windows10
+          $msi = Get-ChildItem ./Package/bin/*/Release/en-us/Package.msi | Select-Object -First 1
+          Move-Item $msi.FullName "../../SignOutput/$($env:APP_NAME)-$($env:VERSION)-x86_64.msi"
+          popd
+          Get-ChildItem ./SignOutput
+
+      - name: 上傳編譯產物 (Artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APP_NAME }}-${{ env.VERSION }}-Windows-x64
+          path: |
+            ./SignOutput/*.exe
+            ./SignOutput/*.msi
+
+      - name: 自動建立私人發行版本 (GitHub Release)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: "${{ env.APP_NAME }} ${{ env.VERSION }} (Windows x64 專屬版)"
+          body: |
+            ## ${{ env.APP_NAME }} 視窗電腦專屬發行版（最高權限・無限時）
+            - **單一執行檔**：`${{ env.APP_NAME }}-${{ env.VERSION }}-x86_64.exe`（打開即用，亦內建一鍵安裝成最高權限背景服務）
+            - **微軟標準系統安裝包**：`${{ env.APP_NAME }}-${{ env.VERSION }}-x86_64.msi`（安裝至 `C:\Program Files\${{ env.APP_NAME }}`，背景系統服務直接命名為 `${{ env.APP_NAME }}`）
+          files: |
+            ./SignOutput/*.exe
+            ./SignOutput/*.msi
