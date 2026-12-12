@@ -14,7 +14,13 @@ KentDesk 專屬品牌自動補丁腳本（於 GitHub 雲端編譯流程自動執
 import argparse
 import re
 import shutil
+import sys
 from pathlib import Path
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 
 def 替換檔案文字(檔案路徑: Path, 規則清單: list[tuple[str, str]], 必須命中: bool = True):

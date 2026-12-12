@@ -28,6 +28,8 @@ permissions:
   contents: write
 
 env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
   UPSTREAM_REPO: "rustdesk/rustdesk"
   UPSTREAM_REF: "1.5.5"
   VERSION: "1.5.5"
