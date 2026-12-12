@@ -182,13 +182,28 @@ jobs:
         with:
           version: ${{ env.LLVM_VERSION }}
 
-      - name: 安裝 Flutter 3.24.5 (x64)
-        id: flutter
-        uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225
-        with:
-          channel: "stable"
-          flutter-version: ${{ env.FLUTTER_VERSION }}
-          architecture: x64
+      - name: 安裝 Flutter 3.24.5 (x64)（純原生高速解壓，免除第三方外掛缺指令問題）
+        shell: pwsh
+        run: |
+          $flutterZip = "$env:RUNNER_TEMP\flutter_windows_$($env:FLUTTER_VERSION)-stable.zip"
+          $flutterBase = "C:\flutter_sdk"
+          New-Item -ItemType Directory -Force -Path $flutterBase | Out-Null
+          $flutterUrl = "https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_$($env:FLUTTER_VERSION)-stable.zip"
+          Write-Host "正在下載官方 Flutter SDK：$flutterUrl"
+          curl.exe -fsSL -o "$flutterZip" "$flutterUrl"
+          if (Get-Command 7z -ErrorAction SilentlyContinue) {
+            7z x "$flutterZip" -o"$flutterBase" -y | Out-Null
+          } else {
+            Expand-Archive -Path "$flutterZip" -DestinationPath "$flutterBase" -Force
+          }
+          $flutterRoot = Join-Path $flutterBase "flutter"
+          if (-not (Test-Path "$flutterRoot\bin\flutter.bat")) {
+            throw "找不到解壓後的 flutter.bat：$flutterRoot"
+          }
+          git config --global --add safe.directory "$($flutterRoot -replace '\\','/')"
+          "$flutterRoot\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "FLUTTER_ROOT=$flutterRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          & "$flutterRoot\bin\flutter.bat" --version
 
       - name: 套用遠端專用客製化 Flutter 引擎
         shell: pwsh
@@ -200,10 +215,7 @@ jobs:
             throw 'windows-x64-release.zip SHA-256 驗證不符'
           }
           Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release -Force
-          $flutterRoot = "${{ steps.flutter.outputs['CACHE-PATH'] }}"
-          if (-not $flutterRoot -or -not (Test-Path $flutterRoot)) {
-            $flutterRoot = Split-Path -Parent (Split-Path -Parent (Get-Command flutter).Source)
-          }
+          $flutterRoot = $env:FLUTTER_ROOT
           Write-Host "Flutter 根目錄：$flutterRoot"
           $targetEngineDir = Join-Path $flutterRoot "bin\cache\artifacts\engine\windows-x64-release"
           Move-Item -Force -Path windows-x64-release\* -Destination $targetEngineDir
@@ -211,7 +223,7 @@ jobs:
       - name: 套用 Flutter 3.24.4 下拉選單補丁
         shell: bash
         run: |
-          FLUTTER_DIR=$(dirname $(dirname $(which flutter)))
+          FLUTTER_DIR="$(cygpath -u "$FLUTTER_ROOT")"
           cp .github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff "$FLUTTER_DIR/"
           cd "$FLUTTER_DIR"
           git apply flutter_3.24.4_dropdown_menu_enableFilter.diff || true
