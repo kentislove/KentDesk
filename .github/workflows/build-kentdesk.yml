@@ -184,12 +184,11 @@ jobs:
 
       - name: 安裝 Flutter 3.24.5 (x64)
         id: flutter
-        uses: subosito/flutter-action@v2
+        uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225
         with:
           channel: "stable"
           flutter-version: ${{ env.FLUTTER_VERSION }}
           architecture: x64
-          cache: true
 
       - name: 套用遠端專用客製化 Flutter 引擎
         shell: pwsh
@@ -229,15 +228,16 @@ jobs:
           components: "rustfmt"
 
       - name: 設定 vcpkg 套件環境
-        uses: lukka/run-vcpkg@v11
+        uses: lukka/run-vcpkg@b1a0dd252f06b9e25b3c022a9a03bd7a427fb6a2
         with:
           vcpkgDirectory: C:\vcpkg
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
+          doNotCache: true
 
       - name: 安裝影音壓縮與底層 C++ 相依函式庫
         shell: bash
         env:
-          VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
+          VCPKG_BINARY_SOURCES: "clear"
           VCPKG_DEFAULT_HOST_TRIPLET: "x64-windows-static"
         run: |
           if ! $VCPKG_ROOT/vcpkg install --triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"; then
