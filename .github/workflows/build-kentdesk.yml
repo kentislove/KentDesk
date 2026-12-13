@@ -9,17 +9,17 @@ on:
         default: "KentDesk"
         type: string
       release_tag:
-        description: "發行版本標籤（例如 v1.5.5-kentdesk）"
+        description: "發行版本標籤（例如 v1.5.5-kentdesk-compliant）"
         required: true
-        default: "v1.5.5-kentdesk"
+        default: "v1.5.5-kentdesk-compliant"
         type: string
       custom_server:
-        description: "選填：私人總機網址或門牌（留白則預設免費無限時開源公用總機）"
+        description: "選填：私人總機網址或門牌（留白則讀取專案機密變數或預設總機）"
         required: false
         default: ""
         type: string
       custom_key:
-        description: "選填：私人總機公開加密鑰匙（留白則使用預設）"
+        description: "選填：私人總機公開加密鑰匙（留白則讀取專案機密變數）"
         required: false
         default: ""
         type: string
@@ -34,9 +34,9 @@ env:
   UPSTREAM_REF: "1.5.5"
   VERSION: "1.5.5"
   APP_NAME: ${{ inputs.app_name || 'KentDesk' }}
-  RELEASE_TAG: ${{ inputs.release_tag || 'v1.5.5-kentdesk' }}
-  CUSTOM_SERVER: ${{ inputs.custom_server || '' }}
-  CUSTOM_KEY: ${{ inputs.custom_key || '' }}
+  RELEASE_TAG: ${{ inputs.release_tag || 'v1.5.5-kentdesk-compliant' }}
+  CUSTOM_SERVER: ${{ inputs.custom_server || secrets.KENTDESK_CUSTOM_SERVER || '' }}
+  CUSTOM_KEY: ${{ inputs.custom_key || secrets.KENTDESK_CUSTOM_KEY || '' }}
   RUST_VERSION: "1.75"
   CARGO_EXPAND_VERSION: "1.0.95"
   FLUTTER_RUST_BRIDGE_VERSION: "1.80.1"
@@ -311,6 +311,14 @@ jobs:
           name: topmostwindow-artifacts-x64
           path: ./rustdesk
 
+      - name: 隨附完整版權與開源授權聲明文件至程式封包目錄
+        shell: pwsh
+        run: |
+          Copy-Item -Force .\kentdesk-brand\LICENSE .\rustdesk\LICENSE
+          Copy-Item -Force .\kentdesk-brand\NOTICE.md .\rustdesk\NOTICE.md
+          Copy-Item -Force .\kentdesk-brand\版權與開源授權聲明.txt .\rustdesk\COPYRIGHT_AND_LICENSE_ZH_TW.txt
+          Write-Host "已將 LICENSE、NOTICE.md 與中文版權聲明（COPYRIGHT_AND_LICENSE_ZH_TW.txt）寫入封包核心目錄"
+
       - name: 封裝單一免安裝／一鍵安裝執行檔 (KentDesk.exe)
         shell: bash
         run: |
@@ -327,35 +335,45 @@ jobs:
         with:
           msbuild-architecture: x86
 
-      - name: 建置微軟標準系統安裝封包 (KentDesk.msi)
+      - name: 建置微軟標準系統安裝封包 (KentDesk.msi) 並保留原作者版權聲明
         shell: pwsh
         run: |
           pushd ./res/msi
-          python preprocess.py --arp -d ../../rustdesk --app-name "$env:APP_NAME" -m "KentWare"
+          python preprocess.py --arp -d ../../rustdesk --app-name "$env:APP_NAME" -m "KentWare (Based on RustDesk AGPL-3.0)"
           nuget restore msi.sln
           msbuild msi.sln -p:Configuration=Release -p:Platform=x64 /p:TargetVersion=Windows10
           $msi = Get-ChildItem ./Package/bin/*/Release/en-us/Package.msi | Select-Object -First 1
           Move-Item $msi.FullName "../../SignOutput/$($env:APP_NAME)-$($env:VERSION)-x86_64.msi"
           popd
+          Copy-Item -Force .\kentdesk-brand\LICENSE .\SignOutput\LICENSE
+          Copy-Item -Force .\kentdesk-brand\NOTICE.md .\SignOutput\NOTICE.md
+          Copy-Item -Force .\kentdesk-brand\版權與開源授權聲明.txt .\SignOutput\版權與開源授權聲明.txt
+          Compress-Archive -Path .\SignOutput\* -DestinationPath ".\SignOutput\$($env:APP_NAME)-$($env:VERSION)-x86_64-compliant-bundle.zip" -Force
           Get-ChildItem ./SignOutput
 
       - name: 上傳編譯產物 (Artifact)
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.APP_NAME }}-${{ env.VERSION }}-Windows-x64
+          name: ${{ env.APP_NAME }}-${{ env.VERSION }}-Windows-x64-Compliant
           path: |
-            ./SignOutput/*.exe
-            ./SignOutput/*.msi
+            ./SignOutput/*
 
-      - name: 自動建立私人發行版本 (GitHub Release)
+      - name: 自動建立公開合規發行版本 (GitHub Release)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          name: "${{ env.APP_NAME }} ${{ env.VERSION }} (Windows x64 專屬版)"
+          name: "${{ env.APP_NAME }} ${{ env.VERSION }} (Windows x64 開源合規版)"
           body: |
-            ## ${{ env.APP_NAME }} 視窗電腦專屬發行版（最高權限・無限時）
-            - **單一執行檔**：`${{ env.APP_NAME }}-${{ env.VERSION }}-x86_64.exe`（打開即用，亦內建一鍵安裝成最高權限背景服務）
-            - **微軟標準系統安裝包**：`${{ env.APP_NAME }}-${{ env.VERSION }}-x86_64.msi`（安裝至 `C:\Program Files\${{ env.APP_NAME }}`，背景系統服務直接命名為 `${{ env.APP_NAME }}`）
+            ## ${{ env.APP_NAME }} 視窗電腦專屬發行版（最高權限・無限時・AGPL-3.0 合規）
+            - **單一執行檔**：`${{ env.APP_NAME }}-${{ env.VERSION }}-x86_64.exe`（內嵌 `LICENSE` 與 `版權與開源授權聲明.txt`）
+            - **微軟標準系統安裝包**：`${{ env.APP_NAME }}-${{ env.VERSION }}-x86_64.msi`（安裝至 `C:\Program Files\${{ env.APP_NAME }}` 並註冊最高權限服務，同時寫入完整開源授權與聲明文件）
+            - **合規完整交付壓縮包**：`${{ env.APP_NAME }}-${{ env.VERSION }}-x86_64-compliant-bundle.zip`（一次含執行檔、安裝包、AGPL-3.0 授權全文與中文版權聲明）
+
+            > **版權與開源授權聲明**：本軟體係基於開源專案 [RustDesk](https://github.com/rustdesk/rustdesk)（Copyright © Purslane Tech Pte. Ltd. 及貢獻者）依 **GNU AGPL-3.0** 條款改製。完整對應原始碼公開於本儲存庫：https://github.com/kentislove/KentDesk
           files: |
             ./SignOutput/*.exe
             ./SignOutput/*.msi
+            ./SignOutput/*.zip
+            ./SignOutput/LICENSE
+            ./SignOutput/NOTICE.md
+            ./SignOutput/版權與開源授權聲明.txt
