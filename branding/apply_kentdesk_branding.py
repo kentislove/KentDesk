@@ -86,6 +86,22 @@ def 主程式():
         )
     替換檔案文字(config_rs, config_rules, 必須命中=True)
 
+    # 1.5 若已內建專屬私人總機，將 src/common.rs 的 using_public_server() 改為永遠回傳 false
+    #     效果：1) 徹底隱藏底部「若你需要更快的連線速度，你可以選擇自行建立伺服器」提示文字
+    #           2) 加速 DDNS 換號後重連速度，並解除公服自訂畫質上限
+    if custom_server:
+        common_rs = src / "src" / "common.rs"
+        替換檔案文字(
+            common_rs,
+            [
+                (
+                    r'pub fn using_public_server\(\) -> bool \{\s*crate::get_custom_rendezvous_server\(get_option\("custom-rendezvous-server"\)\)\.is_empty\(\)\s*\}',
+                    'pub fn using_public_server() -> bool {\n    false\n}',
+                )
+            ],
+            必須命中=True,
+        )
+
     # 2. 修改 flutter/windows/CMakeLists.txt（產出 KentDesk.exe）
     cmake_file = src / "flutter" / "windows" / "CMakeLists.txt"
     替換檔案文字(
