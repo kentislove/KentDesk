@@ -131,6 +131,23 @@ def 主程式():
         必須命中=True,
     )
 
+    # 4.5 修改 macOS 應用程式名稱（AppInfo.xcconfig 與 build.py 的 .app 路徑）
+    mac_xcconfig = src / "flutter" / "macos" / "Runner" / "Configs" / "AppInfo.xcconfig"
+    替換檔案文字(
+        mac_xcconfig,
+        [(r'^PRODUCT_NAME\s*=\s*RustDesk\s*$', f'PRODUCT_NAME = {app_name}')],
+        必須命中=False,
+    )
+    build_py = src / "build.py"
+    替換檔案文字(
+        build_py,
+        [
+            (r'RustDesk\.app', f'{app_name}.app'),
+            (r'RustDesk Installer', f'{app_name} Installer'),
+        ],
+        必須命中=False,
+    )
+
     # 5. 替換所有視窗與介面圖示
     圖示對應 = [
         (icons_dir / "icon.ico", src / "flutter" / "windows" / "runner" / "resources" / "app_icon.ico"),
